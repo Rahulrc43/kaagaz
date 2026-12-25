@@ -1,0 +1,19 @@
+{
+  "name": "kaagaz-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Kaagaz — Explain bills, bank letters, and notices aloud in Indian languages via Sarvam AI.",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node --env-file=.env src/server.js",
+    "dev": "node --watch --env-file=.env src/server.js",
+    "test": "node --test tests/*.test.js",
+    "test:chat": "node --env-file=.env scripts/test-chat.js"
+  },
+  "dependencies": {
+    "sarvamai": "^1.1.25"
+  }
+}

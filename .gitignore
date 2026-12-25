@@ -1,0 +1,28 @@
+# Secrets and environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+
+# Dependencies and build outputs
+node_modules/
+rust-webhook/target/
+/target
+
+# Generated audio, local database, and logs
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.mp3
+*.wav
+*.ics
+*.log
+npm-debug.log*
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
