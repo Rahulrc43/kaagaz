@@ -1,0 +1,25 @@
+{
+  "name": "kaagaz-family-digest",
+  "description": "Weekly family bills & scam-check digest companion agent for Kaagaz (Resolution 06: Call Family More).",
+  "model": "sarvam-105b",
+  "schedule": "0 18 * * 0",
+  "timezone": "Asia/Kolkata",
+  "safety": {
+    "never_request_secrets": true,
+    "scam_helpline": "1930",
+    "untrusted_document_isolation": true
+  },
+  "output_languages": [
+    "hi-IN",
+    "en-IN",
+    "kn-IN",
+    "ta-IN",
+    "te-IN",
+    "bn-IN",
+    "gu-IN",
+    "ml-IN",
+    "mr-IN",
+    "od-IN",
+    "pa-IN"
+  ]
+}

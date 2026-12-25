@@ -12,6 +12,7 @@ import { KaagazPipeline } from "./services/pipeline.js";
 import { ReminderStore } from "./services/reminders.js";
 import { SarvamService } from "./services/sarvam.js";
 import { TelegramBotService } from "./services/telegram.js";
+import { VoiceAgentService } from "./services/voiceAgent.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, "..", "public");
@@ -51,6 +52,7 @@ const pipeline = new KaagazPipeline({
   config: config.sarvam,
 });
 const reminderStore = new ReminderStore(config.reminders.dbPath);
+const voiceAgent = new VoiceAgentService(config.voiceAgent);
 const telegram = new TelegramBotService({
   telegramConfig: config.telegram,
   maxUploadBytes: config.security.maxUploadBytes,
@@ -58,6 +60,7 @@ const telegram = new TelegramBotService({
   sarvam,
   rateLimiter: pipelineRateLimiter,
   reminderStore,
+  voiceAgent,
   reminderCheckIntervalMs: config.reminders.checkIntervalMs,
 });
 

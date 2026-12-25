@@ -154,6 +154,11 @@ export class EncryptedChannel {
     return JSON.parse(decoder.decode(data));
   }
 
+  async secondOpinion(payload) {
+    const { data } = await this.postEncrypted("/api/review", "review", payload);
+    return JSON.parse(decoder.decode(data));
+  }
+
   async synthesizeSpeech({ text, language_code }) {
     const { data, contentType } = await this.postEncrypted("/api/tts", "tts", { text, language_code });
     return new Blob([data], { type: contentType || "audio/mpeg" });

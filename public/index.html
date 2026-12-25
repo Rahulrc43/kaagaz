@@ -34,10 +34,10 @@
           <a class="btn" href="#how">See how it works</a>
         </div>
         <div class="trust-strip mono" aria-label="Highlights">
-          <span>✓ 6 Sarvam AI models</span>
-          <span>✓ Voice-note Q&amp;A</span>
-          <span>✓ Scam shield (1930)</span>
-          <span>✓ Calendar .ics + reminders</span>
+          <span>✓ 9 live Sarvam AI APIs</span>
+          <span>✓ Family Voice Mode</span>
+          <span>✓ AI voice scam check</span>
+          <span>✓ Token Factory 2nd opinion</span>
         </div>
       </div>
 
@@ -142,8 +142,13 @@
             <ul id="out" class="out-list"></ul>
 
             <div class="quick-actions" id="quickActions" hidden>
+              <button type="button" id="secondOpinionBtn" class="btn-small" hidden>🔍 2nd opinion</button>
               <button type="button" id="downloadIcsBtn" class="btn-small" hidden>📅 Download .ics</button>
               <button type="button" id="copyScamBtn" class="btn-small r" hidden>🚨 Copy family warning (1930)</button>
+            </div>
+            <div id="reviewBox" class="draft-box" hidden>
+              <p class="mono" id="reviewTitle">🔍 Token Factory Second Opinion</p>
+              <p id="reviewText" class="draft-text"></p>
             </div>
 
             <details id="draftBox" class="draft-box" hidden>

@@ -68,6 +68,7 @@ export function loadConfig(env = process.env) {
       ttsPace: parseNumberInRange(env.SARVAM_TTS_PACE, 1, 0.5, 2.0),
       sttModel: env.SARVAM_STT_MODEL?.trim() || "saaras:v4",
       chatModel: env.SARVAM_CHAT_MODEL?.trim() || "sarvam-105b-conversations",
+      tokenFactoryModel: env.SARVAM_TOKEN_FACTORY_MODEL?.trim() || "gemma4",
       prismModel: env.SARVAM_PRISM_MODEL?.trim() || "sarvam-prism",
       translateModel: env.SARVAM_TRANSLATE_MODEL?.trim() || "mayura:v1",
       docAiModel: env.SARVAM_DOC_AI_MODEL?.trim() || "sarvam-vision-v1",
@@ -79,6 +80,11 @@ export function loadConfig(env = process.env) {
     reminders: Object.freeze({
       dbPath: env.REMINDERS_DB_PATH?.trim() || "data/kaagaz.db",
       checkIntervalMs: parsePositiveInt(env.REMINDER_CHECK_INTERVAL_MS, 60_000, { min: 10_000, max: 3_600_000 }),
+    }),
+    voiceAgent: Object.freeze({
+      callUrl: env.SAMVAAD_CALL_URL?.trim() || null,
+      apiKey: env.SAMVAAD_API_KEY?.trim() || null,
+      agentId: env.SAMVAAD_AGENT_ID?.trim() || null,
     }),
     telegram: Object.freeze({
       botToken: telegramBotToken,

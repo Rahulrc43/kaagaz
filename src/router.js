@@ -263,9 +263,13 @@ export function createRouter({
               docAi: config.sarvam.docAiModel,
               prism: config.sarvam.prismModel,
               chat: config.sarvam.chatModel,
+              tokenFactory: config.sarvam.tokenFactoryModel,
               translate: config.sarvam.translateModel,
               tts: config.sarvam.ttsModel,
               stt: config.sarvam.sttModel,
+              dictate: "dictate",
+              voiceCloning: "content-studio-ivc",
+              voiceAgentConfigured: Boolean(config.voiceAgent.callUrl && config.voiceAgent.apiKey && config.voiceAgent.agentId),
             },
           },
           { isTls }
@@ -457,6 +461,52 @@ export function createRouter({
         } catch (err) {
           console.error("Rewrite error:", err.message);
           sendJson(res, 502, { error: "Unable to rewrite draft right now." }, { isTls });
+        }
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/review") {
+        const opened = await openEncryptedEndpoint(req, res, {
+          purpose: "review",
+          limiter: pipelineRateLimiter,
+          maxBytes: config.security.maxBodyBytes * 2,
+          rateKeyPrefix: "review",
+        });
+        if (!opened) return;
+
+        const { documentText, assessment, targetLanguage } = opened.payload;
+        if (typeof targetLanguage !== "string" || !ALLOWED_LANGUAGE_CODES.has(targetLanguage)) {
+          sendJson(res, 400, { error: "Unsupported target language code." }, { isTls });
+          return;
+        }
+        const docCheck = sarvam.validateDocumentText(documentText);
+        if (!docCheck.ok) {
+          sendJson(res, 400, { error: docCheck.error }, { isTls });
+          return;
+        }
+
+        try {
+          const reviewed = await sarvam.secondOpinionReview({
+            documentText: docCheck.text,
+            assessment: isPlainObject(assessment) ? assessment : {},
+          });
+          const localizedReview =
+            targetLanguage === "en-IN"
+              ? reviewed.review
+              : await sarvam.translateText({
+                  text: reviewed.review,
+                  sourceLanguage: "en-IN",
+                  targetLanguage,
+                });
+          const sealed = sessions.sealResponse(
+            opened.sessionId,
+            Buffer.from(JSON.stringify({ model: reviewed.model, review: localizedReview }), "utf8"),
+            "review"
+          );
+          sendJson(res, 200, sealed, { isTls });
+        } catch (err) {
+          console.error("Second opinion error:", err.message);
+          sendJson(res, 502, { error: "Unable to run second-opinion review right now." }, { isTls });
         }
         return;
       }

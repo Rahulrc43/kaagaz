@@ -170,9 +170,11 @@ function renderDemo() {
     }
 
     const canIcs = Boolean(analysis.base.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(analysis.base.dueDate));
+    byId("secondOpinionBtn").hidden = false;
     icsBtn.hidden = !canIcs;
     scamBtn.hidden = !isHighRisk;
-    quickActions.hidden = !canIcs && !isHighRisk;
+    quickActions.hidden = false;
+    byId("reviewBox").hidden = true;
 
     if (localized.replyDraft) {
       draftBox.hidden = false;
@@ -193,6 +195,7 @@ function renderDemo() {
     riskPill.hidden = true;
     draftBox.hidden = true;
     quickActions.hidden = true;
+    byId("reviewBox").hidden = true;
     renderStages([
       { label: "Prism", status: "skipped", durationMs: 0 },
       { label: "105B", status: "skipped", durationMs: 0 },
@@ -345,6 +348,30 @@ async function init() {
     if (!text) return;
     await navigator.clipboard.writeText(text);
     showToast("Reply draft copied ✓");
+  });
+  byId("secondOpinionBtn").addEventListener("click", async () => {
+    const example = state.examples[state.docIndex];
+    const lang = state.languages[state.langIndex];
+    const analysis = example ? state.analysisCache.get(example.id) : null;
+    if (!analysis || !lang) return;
+    const btn = byId("secondOpinionBtn");
+    btn.disabled = true;
+    showToast(`Asking Token Factory (${state.models.tokenFactory || "gemma4"})…`);
+    try {
+      const res = await channel.secondOpinion({
+        documentText: analysis.extractedText,
+        assessment: analysis.assessment,
+        targetLanguage: lang.code,
+      });
+      byId("reviewTitle").textContent = `🔍 Second Opinion (Token Factory · ${res.model})`;
+      byId("reviewText").textContent = res.review;
+      byId("reviewBox").hidden = false;
+      showToast("Second opinion ready ✓");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not run second opinion.");
+    } finally {
+      btn.disabled = false;
+    }
   });
   byId("downloadIcsBtn").addEventListener("click", () => {
     const example = state.examples[state.docIndex];

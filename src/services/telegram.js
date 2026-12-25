@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import { ALLOWED_LANGUAGE_CODES, LANGUAGES } from "../data/languages.js";
 import { validateUploadedDocument } from "../security/fileValidation.js";
 import { generateBillReminderIcs } from "../utils/calendar.js";
-import { parseDueDate } from "../utils/dates.js";
+import { computeReminderDate, parseDueDate } from "../utils/dates.js";
+import { isValidE164Phone } from "./voiceAgent.js";
 
 const SHORT_LANG_MAP = Object.freeze({
   hi: "hi-IN",
@@ -98,7 +99,10 @@ export function buildResultActionKeyboard(result) {
     { text: "⚖️ Dispute", callback_data: "tone:dispute" },
   ]);
 
-  const bottomRow = [{ text: "🌐 Switch language", callback_data: "act:lang_menu" }];
+  const bottomRow = [
+    { text: "🔍 Second opinion", callback_data: "act:review" },
+    { text: "🌐 Language", callback_data: "act:lang_menu" },
+  ];
   if (isHighScamRisk(result?.assessment)) {
     bottomRow.unshift({ text: "🚨 Warn family", callback_data: "act:scam_card" });
   }
@@ -156,6 +160,7 @@ export class TelegramBotService {
     sarvam,
     rateLimiter,
     reminderStore = null,
+    voiceAgent = null,
     reminderCheckIntervalMs = 60_000,
   }) {
     this.config = telegramConfig;
@@ -164,13 +169,40 @@ export class TelegramBotService {
     this.sarvam = sarvam;
     this.rateLimiter = rateLimiter;
     this.reminderStore = reminderStore;
+    this.voiceAgent = voiceAgent;
     this.reminderCheckIntervalMs = reminderCheckIntervalMs;
     this.chatLanguages = new Map();
     this.lastResults = new Map();
+    this.pendingVoiceMode = new Map(); // chatId -> { mode: "dictate"|"verify"|"clone", expiresAt }
     this.pollingActive = false;
     this.pollingAbort = null;
     this.reminderTimer = null;
     this.reminderInFlight = false;
+  }
+
+  setPendingVoiceMode(chatId, mode, ttlMs = 5 * 60 * 1000) {
+    this.pendingVoiceMode.set(String(chatId), { mode, expiresAt: Date.now() + ttlMs });
+  }
+
+  consumePendingVoiceMode(chatId) {
+    const key = String(chatId);
+    const entry = this.pendingVoiceMode.get(key);
+    if (!entry) return null;
+    this.pendingVoiceMode.delete(key);
+    if (entry.expiresAt <= Date.now()) return null;
+    return entry.mode;
+  }
+
+  async synthesizeForChat(chatId, text, languageCode) {
+    const voiceId = this.reminderStore?.getVoiceId(chatId);
+    if (voiceId) {
+      try {
+        return await this.sarvam.synthesizeWithFamilyVoice({ voiceId, text, languageCode });
+      } catch (err) {
+        console.error("Family voice fallback to Bulbul:", this.redact(err));
+      }
+    }
+    return this.sarvam.synthesizeSpeech({ text, languageCode });
   }
 
   isEnabled() {
@@ -315,10 +347,7 @@ export class TelegramBotService {
     const spoken = result.localized.spokenSummary;
     if (spoken) {
       await this.sendChatAction(chatId, "upload_audio");
-      const audio = await this.sarvam.synthesizeSpeech({
-        text: spoken,
-        languageCode: targetLanguage,
-      });
+      const audio = await this.synthesizeForChat(chatId, spoken, targetLanguage);
       await this.sendAudio(chatId, audio, result.localized.title);
     }
   }
@@ -439,11 +468,27 @@ export class TelegramBotService {
                 });
 
           await this.sendMessage(rem.chat_id, `⏰ ${localized}`);
-          const audio = await this.sarvam.synthesizeSpeech({
-            text: localized,
-            languageCode: rem.language_code,
-          });
+          const audio = await this.synthesizeForChat(rem.chat_id, localized, rem.language_code);
           await this.sendAudio(rem.chat_id, audio, `Reminder: ${rem.title}`);
+          // Optional outbound phone call via Sarvam Voice Agents (Samvaad) if configured + opted in.
+          const phoneNumber = this.reminderStore.getPhoneNumber(rem.chat_id);
+          if (phoneNumber && this.voiceAgent?.isConfigured()) {
+            const callRes = await this.voiceAgent
+              .triggerReminderCall({
+                phoneNumber,
+                title: rem.title,
+                amount: rem.amount,
+                dueDate: rem.due_date,
+                languageCode: rem.language_code,
+              })
+              .catch((err) => {
+                console.error("Voice agent call error:", this.voiceAgent.redact(err));
+                return { placed: false };
+              });
+            if (callRes.placed) {
+              await this.sendMessage(rem.chat_id, `📞 Outbound reminder call placed to your saved number.`).catch(() => {});
+            }
+          }
           this.reminderStore.markSent(rem.id);
         } catch (err) {
           this.reminderStore.releaseClaim(rem.id);
@@ -643,6 +688,39 @@ export class TelegramBotService {
       return;
     }
 
+    if (data === "act:review") {
+      const limit = this.rateLimiter.check(`tg:${chatId}`);
+      if (!limit.allowed) {
+        await ack(`Wait ${limit.retryAfterSec}s.`);
+        return;
+      }
+      await ack("Running Token Factory second opinion…");
+      try {
+        await this.sendChatAction(chatId, "typing");
+        const targetLanguage = this.getChatLanguage(chatId);
+        const review = await this.sarvam.secondOpinionReview({
+          documentText: last.extractedText,
+          assessment: last.assessment,
+        });
+        const localizedReview =
+          targetLanguage === "en-IN"
+            ? review.review
+            : await this.sarvam.translateText({
+                text: review.review,
+                sourceLanguage: "en-IN",
+                targetLanguage,
+              });
+        await this.sendMessage(
+          chatId,
+          `🔍 Second Opinion (Token Factory · ${review.model}):\n\n${localizedReview}`
+        );
+      } catch (err) {
+        console.error("Second opinion error:", this.redact(err));
+        await this.sendMessage(chatId, "Could not run second-opinion review right now.").catch(() => {});
+      }
+      return;
+    }
+
     if (data === "act:scam_card") {
       await ack("Preparing family warning…");
       try {
@@ -731,18 +809,153 @@ export class TelegramBotService {
 
       await this.sendMessage(chatId, `🎙️ "${stt.transcript}"\n\n${localizedAnswer}`);
 
-      // Stage 4: Spoken voice reply via Bulbul v4 Flash
+      // Stage 4: Spoken voice reply via Family Voice (if enabled) or Bulbul v4 Flash
       await this.sendChatAction(chatId, "upload_audio");
-      const replyAudio = await this.sarvam.synthesizeSpeech({
-        text: localizedAnswer,
-        languageCode: targetLanguage,
-      });
+      const replyAudio = await this.synthesizeForChat(chatId, localizedAnswer, targetLanguage);
       await this.sendAudio(chatId, replyAudio, `Answer: ${last.localized.title}`);
     } catch (err) {
       console.error("Telegram voice Q&A error:", this.redact(err));
       await this.sendMessage(
         chatId,
         "Sorry, I could not process that voice note. Please try speaking clearly in a shorter clip."
+      ).catch(() => {});
+    }
+  }
+
+  async downloadAudioForSarvam(fileId, fallbackName) {
+    const rawAudio = await this.downloadRawTelegramFile(fileId, fallbackName);
+    const extMatch = (rawAudio.filename || "").toLowerCase().match(/\.[a-z0-9]+$/);
+    const ext = extMatch && ALLOWED_AUDIO_EXTS.has(extMatch[0]) ? extMatch[0] : ".ogg";
+    const mimeType = ALLOWED_AUDIO_EXTS.get(ext) || "audio/ogg";
+    return { buffer: rawAudio.buffer, filename: `clip${ext}`, mimeType };
+  }
+
+  async handleDictateVoice(chatId, fileId, fallbackName) {
+    const limit = this.rateLimiter.check(`tg:${chatId}`);
+    if (!limit.allowed) {
+      await this.sendMessage(chatId, `Too many requests. Please wait ${limit.retryAfterSec}s.`);
+      return;
+    }
+    const targetLanguage = this.getChatLanguage(chatId);
+    try {
+      await this.sendChatAction(chatId, "typing");
+      const audio = await this.downloadAudioForSarvam(fileId, fallbackName);
+      const res = await this.sarvam.dictateNote({ ...audio, languageCode: targetLanguage });
+      const lines = [`📝 Dictated Note (Dictate · ${res.model}):`, "", res.cleanText || res.rawTranscript || "(No speech detected)"];
+
+      const st = res.structured;
+      if (st?.due_date && this.reminderStore) {
+        const remindOn = computeReminderDate(st.due_date);
+        if (remindOn) {
+          const saved = this.reminderStore.addReminder({
+            chatId,
+            title: st.title || "Voice reminder",
+            amount: st.amount || null,
+            dueDate: st.due_date,
+            remindOn,
+            languageCode: targetLanguage,
+          });
+          lines.push("");
+          lines.push(
+            saved.duplicate
+              ? `⏰ Reminder already saved for ${remindOn}.`
+              : `⏰ Reminder auto-saved for ${remindOn} (due ${st.due_date})! Manage with /reminders.`
+          );
+        }
+      }
+      await this.sendMessage(chatId, lines.join("\n"));
+    } catch (err) {
+      console.error("Dictate error:", this.redact(err));
+      await this.sendMessage(chatId, "Could not dictate that voice clip (keep it under 30 seconds and clear).").catch(() => {});
+    }
+  }
+
+  async handleVerifyVoice(chatId, fileId, fallbackName) {
+    const limit = this.rateLimiter.check(`tg:${chatId}`);
+    if (!limit.allowed) {
+      await this.sendMessage(chatId, `Too many requests. Please wait ${limit.retryAfterSec}s.`);
+      return;
+    }
+    try {
+      await this.sendChatAction(chatId, "typing");
+      const audio = await this.downloadAudioForSarvam(fileId, fallbackName);
+      const [wm, stt] = await Promise.all([
+        this.sarvam.detectVoiceWatermark(audio),
+        this.sarvam.transcribeAudio({ ...audio, languageCode: "unknown" }).catch(() => null),
+      ]);
+
+      const verdictLabels = {
+        watermarked: "⚠️ AI-GENERATED (Sarvam voice-clone watermark detected!)",
+        not_detected: "✓ No Sarvam AI watermark detected (still verify caller identity independently).",
+        inconclusive: "ℹ️ Inconclusive (clip may be shorter than ~5 seconds).",
+      };
+      const lines = [
+        "🛡️ AI Voice & Scam Verification (Content Studio Watermark):",
+        verdictLabels[wm.verdict] || wm.verdict,
+        `Analyzed: ${wm.analysedSeconds.toFixed(1)}s`,
+      ];
+
+      if (stt?.transcript) {
+        const assessment = await this.sarvam.assessDocument(stt.transcript).catch(() => null);
+        lines.push("", `🎙️ Transcript: "${stt.transcript.slice(0, 400)}"`);
+        if (assessment) {
+          const scamPct = Math.round(assessment.scamRiskProbability * 100);
+          const otpPct = Math.round(assessment.asksForSecretsProbability * 100);
+          lines.push(`Risk check: Scam ${scamPct}% · OTP risk ${otpPct}%`);
+          if (isHighScamRisk(assessment)) {
+            lines.push("⚠️ High scam/OTP risk! Never share OTP/PIN. Helpline: 1930");
+          }
+        }
+      }
+      await this.sendMessage(chatId, lines.join("\n"));
+    } catch (err) {
+      console.error("Verify voice error:", this.redact(err));
+      await this.sendMessage(chatId, "Could not verify that audio clip right now.").catch(() => {});
+    }
+  }
+
+  async handleCloneVoice(chatId, fileId, fallbackName) {
+    const limit = this.rateLimiter.check(`tg:${chatId}`);
+    if (!limit.allowed) {
+      await this.sendMessage(chatId, `Too many requests. Please wait ${limit.retryAfterSec}s.`);
+      return;
+    }
+    const targetLanguage = this.getChatLanguage(chatId);
+    try {
+      await this.sendChatAction(chatId, "typing");
+      const audio = await this.downloadAudioForSarvam(fileId, fallbackName);
+      const oldVoiceId = this.reminderStore?.getVoiceId(chatId);
+      const created = await this.sarvam.createFamilyVoice({
+        ...audio,
+        name: `Kaagaz Family ${String(chatId).slice(-4)}`,
+        languageCode: targetLanguage,
+      });
+      if (this.reminderStore) {
+        this.reminderStore.setVoiceId(chatId, created.voiceId, targetLanguage);
+      }
+      if (oldVoiceId) {
+        this.sarvam.deleteFamilyVoice(oldVoiceId).catch(() => {});
+      }
+      await this.sendMessage(
+        chatId,
+        "💛 Family Voice Mode enabled! Future bill explanations and reminders will play in this voice.\nSend /voice off anytime to delete it permanently."
+      );
+      const preview = "Namaste! Ab Kaagaz aapke bills aur reminders is parivaar ki awaaz mein samjhayega.";
+      const localized =
+        targetLanguage === "en-IN"
+          ? "Hello! Kaagaz will now explain your bills and reminders in this familiar family voice."
+          : await this.sarvam.translateText({ text: preview, sourceLanguage: "hi-IN", targetLanguage }).catch(() => preview);
+      const sampleAudio = await this.sarvam.synthesizeWithFamilyVoice({
+        voiceId: created.voiceId,
+        text: localized,
+        languageCode: targetLanguage,
+      });
+      await this.sendAudio(chatId, sampleAudio, "Family Voice Preview");
+    } catch (err) {
+      console.error("Voice clone error:", this.redact(err));
+      await this.sendMessage(
+        chatId,
+        "Could not create Family Voice. Please record a clear 10–15 second single-speaker clip with low background noise."
       ).catch(() => {});
     }
   }
@@ -765,15 +978,17 @@ export class TelegramBotService {
       await this.sendMessage(
         chatId,
         [
-          "Namaste! Main Kaagaz hoon.",
-          "1. Bill, bank letter ya notice ki photo/PDF bhejo (ya text paste karo).",
-          "2. Scam check, simple summary, reply draft, .ics calendar aur voice audio pao.",
-          "3. Voice note bhejkar koi bhi sawal puchho (Saaras + Bulbul)!",
-          "4. /reminders se apne saved reminders dekho.",
+          "Namaste! Main Kaagaz hoon — powered by Sarvam AI.",
+          "• Photo/PDF/text bhejo → Doc AI + Prism scam check + 105B summary + Mayura + Bulbul voice",
+          "• Voice note bhejo → Sawal puchho (Saaras v4 Q&A)",
+          "• /dictate → Clean voice note ya spoken bill reminder (Dictate)",
+          "• /verify → Suspicious voice AI-clone watermark check (Content Studio)",
+          "• /voice → Family Voice Mode setup (or /voice off)",
+          "• /models → Live Token Factory open-weight models",
+          "• /reminders → Saved due-date reminders",
+          "• /phone +91... → Optional outbound call reminder hook (or /phone off)",
           "",
           `Current language: ${getLanguageLabel(current)} (${current})`,
-          "Tap a button below to switch language anytime:",
-          "",
           "Security promise: OTP, PIN, CVV ya bank password kabhi share mat karna.",
         ].join("\n"),
         buildLanguageKeyboard(current)
@@ -783,6 +998,88 @@ export class TelegramBotService {
 
     if (text.startsWith("/reminders")) {
       await this.sendRemindersList(chatId);
+      return;
+    }
+
+    if (text.startsWith("/models")) {
+      try {
+        const ids = await this.sarvam.listTokenFactoryModels();
+        await this.sendMessage(
+          chatId,
+          `🧠 Live Token Factory models (${ids.length}):\n${ids.join(", ")}\n\nTap "🔍 Second opinion" on any document to audit with ${this.sarvam.config.tokenFactoryModel}.`
+        );
+      } catch (err) {
+        console.error("listModels error:", this.redact(err));
+        await this.sendMessage(chatId, "Could not fetch Token Factory models right now.");
+      }
+      return;
+    }
+
+    if (text.startsWith("/dictate")) {
+      this.setPendingVoiceMode(chatId, "dictate");
+      await this.sendMessage(
+        chatId,
+        "📝 Dictate mode ready (5 min)! Send a voice note (≤30s) — I'll clean it up and auto-save a reminder if you mention a due date."
+      );
+      return;
+    }
+
+    if (text.startsWith("/verify")) {
+      this.setPendingVoiceMode(chatId, "verify");
+      await this.sendMessage(
+        chatId,
+        "🛡️ Voice Verify mode ready (5 min)! Forward or send a suspicious voice message — I'll check for Sarvam AI voice-clone watermark + scam/OTP risk (free check)."
+      );
+      return;
+    }
+
+    if (text.startsWith("/voice")) {
+      const arg = text.split(/\s+/)[1]?.toLowerCase();
+      if (arg === "off" || arg === "delete") {
+        const existing = this.reminderStore?.getVoiceId(chatId);
+        if (existing) {
+          await this.sarvam.deleteFamilyVoice(existing).catch(() => {});
+          this.reminderStore.setVoiceId(chatId, null, this.getChatLanguage(chatId));
+          await this.sendMessage(chatId, "Family Voice deleted and reverted to standard Bulbul voice ✓");
+        } else {
+          await this.sendMessage(chatId, "No custom Family Voice is currently saved.");
+        }
+        return;
+      }
+      this.setPendingVoiceMode(chatId, "clone");
+      await this.sendMessage(
+        chatId,
+        "💛 Family Voice Mode (consent required):\nSend a clear 10–15 second recording of YOUR OWN voice (or a consenting family member) speaking naturally.\nKaagaz will read bills & reminders in that voice. Send /voice off anytime to delete it permanently."
+      );
+      return;
+    }
+
+    if (text.startsWith("/phone")) {
+      const arg = text.split(/\s+/)[1];
+      if (!arg) {
+        const saved = this.reminderStore?.getPhoneNumber(chatId);
+        const ready = this.voiceAgent?.isConfigured();
+        await this.sendMessage(
+          chatId,
+          `📞 Outbound call reminders:\nSaved number: ${saved || "None"}\nSamvaad Voice Agent: ${ready ? "Connected ✓" : "Not configured (add SAMVAAD_* keys to .env)"}\n\nSet number: /phone +919876543210\nRemove number: /phone off`
+        );
+        return;
+      }
+      if (arg.toLowerCase() === "off" || arg.toLowerCase() === "delete") {
+        this.reminderStore?.setPhoneNumber(chatId, null, this.getChatLanguage(chatId));
+        await this.sendMessage(chatId, "Phone number deleted from Kaagaz reminders ✓");
+        return;
+      }
+      if (!isValidE164Phone(arg)) {
+        await this.sendMessage(chatId, "Please use E.164 format, e.g. /phone +919876543210");
+        return;
+      }
+      this.reminderStore?.setPhoneNumber(chatId, arg, this.getChatLanguage(chatId));
+      const ready = this.voiceAgent?.isConfigured();
+      await this.sendMessage(
+        chatId,
+        `📞 Saved ${arg} for due-date reminders.\n${ready ? "Outbound Samvaad calls are active!" : "Note: Outbound phone calling activates once SAMVAAD_CALL_URL, SAMVAAD_API_KEY, and SAMVAAD_AGENT_ID are set in .env."}\nSend /phone off anytime to remove it.`
+      );
       return;
     }
 
@@ -805,13 +1102,20 @@ export class TelegramBotService {
       return;
     }
 
-    // Handle Telegram voice note / audio follow-up Q&A (Saaras v4 -> 105B -> Mayura -> Bulbul)
-    if (msg.voice?.file_id) {
-      await this.handleVoiceQuestion(chatId, msg.voice.file_id, "voice.ogg");
-      return;
-    }
-    if (msg.audio?.file_id) {
-      await this.handleVoiceQuestion(chatId, msg.audio.file_id, msg.audio.file_name || "audio.mp3");
+    // Route voice notes / audio by pending mode (/dictate, /verify, /voice) or default to Saaras Q&A.
+    const voiceObj = msg.voice || msg.audio;
+    if (voiceObj?.file_id) {
+      const fallbackName = msg.voice ? "voice.ogg" : msg.audio.file_name || "audio.mp3";
+      const mode = this.consumePendingVoiceMode(chatId);
+      if (mode === "dictate") {
+        await this.handleDictateVoice(chatId, voiceObj.file_id, fallbackName);
+      } else if (mode === "verify") {
+        await this.handleVerifyVoice(chatId, voiceObj.file_id, fallbackName);
+      } else if (mode === "clone") {
+        await this.handleCloneVoice(chatId, voiceObj.file_id, fallbackName);
+      } else {
+        await this.handleVoiceQuestion(chatId, voiceObj.file_id, fallbackName);
+      }
       return;
     }
 

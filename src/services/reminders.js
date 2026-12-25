@@ -22,6 +22,8 @@ export class ReminderStore {
       CREATE TABLE IF NOT EXISTS chat_preferences (
         chat_id TEXT PRIMARY KEY,
         language_code TEXT NOT NULL,
+        voice_id TEXT,
+        phone_number TEXT,
         updated_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS reminders (
@@ -39,6 +41,14 @@ export class ReminderStore {
     `);
     // Recover any reminders stuck in 'sending' state after an abrupt crash.
     this.db.prepare("UPDATE reminders SET sent = 0 WHERE sent = 2").run();
+    // Safe additive schema migrations for existing databases.
+    const cols = this.db.prepare("PRAGMA table_info(chat_preferences)").all().map((r) => r.name);
+    if (!cols.includes("voice_id")) {
+      this.db.exec("ALTER TABLE chat_preferences ADD COLUMN voice_id TEXT");
+    }
+    if (!cols.includes("phone_number")) {
+      this.db.exec("ALTER TABLE chat_preferences ADD COLUMN phone_number TEXT");
+    }
   }
 
   getLanguage(chatId) {
@@ -56,6 +66,50 @@ export class ReminderStore {
          ON CONFLICT(chat_id) DO UPDATE SET language_code = excluded.language_code, updated_at = excluded.updated_at`
       )
       .run(String(chatId), String(languageCode).slice(0, 16), new Date().toISOString());
+  }
+
+  getVoiceId(chatId) {
+    const row = this.db
+      .prepare("SELECT voice_id FROM chat_preferences WHERE chat_id = ?")
+      .get(String(chatId));
+    return row?.voice_id || null;
+  }
+
+  setVoiceId(chatId, voiceId, fallbackLang = "hi-IN") {
+    this.db
+      .prepare(
+        `INSERT INTO chat_preferences (chat_id, language_code, voice_id, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(chat_id) DO UPDATE SET voice_id = excluded.voice_id, updated_at = excluded.updated_at`
+      )
+      .run(
+        String(chatId),
+        String(fallbackLang).slice(0, 16),
+        voiceId ? String(voiceId).slice(0, 128) : null,
+        new Date().toISOString()
+      );
+  }
+
+  getPhoneNumber(chatId) {
+    const row = this.db
+      .prepare("SELECT phone_number FROM chat_preferences WHERE chat_id = ?")
+      .get(String(chatId));
+    return row?.phone_number || null;
+  }
+
+  setPhoneNumber(chatId, phoneNumber, fallbackLang = "hi-IN") {
+    this.db
+      .prepare(
+        `INSERT INTO chat_preferences (chat_id, language_code, phone_number, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(chat_id) DO UPDATE SET phone_number = excluded.phone_number, updated_at = excluded.updated_at`
+      )
+      .run(
+        String(chatId),
+        String(fallbackLang).slice(0, 16),
+        phoneNumber ? String(phoneNumber).slice(0, 20) : null,
+        new Date().toISOString()
+      );
   }
 
   addReminder({ chatId, title, amount = null, dueDate, remindOn, languageCode }) {

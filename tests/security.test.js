@@ -31,6 +31,7 @@ import {
 } from "../src/services/telegram.js";
 import { ReminderStore } from "../src/services/reminders.js";
 import { generateBillReminderIcs } from "../src/utils/calendar.js";
+import { VoiceAgentService, isValidE164Phone } from "../src/services/voiceAgent.js";
 
 function deriveClientKeys(serverPubB64u, saltB64u, clientEcdh) {
   const shared = clientEcdh.computeSecret(fromBase64Url(serverPubB64u));
@@ -300,7 +301,39 @@ test("Telegram action keyboard exposes Remind/Calendar/Tones and Warn Family for
   assert.ok(callbacks.includes("tone:whatsapp"));
   assert.ok(callbacks.includes("tone:dispute"));
   assert.ok(callbacks.includes("act:scam_card"));
+  assert.ok(callbacks.includes("act:review"));
   assert.ok(callbacks.includes("act:lang_menu"));
+});
+
+test("VoiceAgentService validates E.164 phone numbers and fails safely when unconfigured", async () => {
+  assert.equal(isValidE164Phone("+919876543210"), true);
+  assert.equal(isValidE164Phone("9876543210"), false);
+  assert.equal(isValidE164Phone("+0123"), false);
+
+  const svc = new VoiceAgentService({});
+  assert.equal(svc.isConfigured(), false);
+  const res = await svc.triggerReminderCall({ phoneNumber: "+919876543210", title: "Bill" });
+  assert.equal(res.placed, false);
+  assert.equal(res.reason, "not_configured");
+
+  // Rejects non-HTTPS call URLs
+  const insecure = new VoiceAgentService({ callUrl: "http://example.com/call", apiKey: "k", agentId: "a" });
+  assert.equal(insecure.isConfigured(), false);
+
+  // SQLite persists family voice_id & phone_number safely
+  const store = new ReminderStore(":memory:");
+  try {
+    store.setVoiceId("99", "svc-test-123", "hi-IN");
+    assert.equal(store.getVoiceId("99"), "svc-test-123");
+    store.setPhoneNumber("99", "+919876543210", "hi-IN");
+    assert.equal(store.getPhoneNumber("99"), "+919876543210");
+    store.setVoiceId("99", null);
+    assert.equal(store.getVoiceId("99"), null);
+    store.setPhoneNumber("99", null);
+    assert.equal(store.getPhoneNumber("99"), null);
+  } finally {
+    store.close();
+  }
 });
 
 test("Hardening regressions: nonce flood, UUID check, base64 bomb, atomic reminder claim, and ICS escape truncation", () => {
