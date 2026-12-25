@@ -26,8 +26,8 @@ Kaagaz is a **Telegram bot + landing page** powered by **6 Sarvam AI products** 
 Requires **Node.js 22.5+** (or 20.6+ without SQLite reminders).
 
 ```bash
-git clone <your-repo-url>
-cd kaagaz-backend
+git clone https://github.com/Rahulrc43/kaagaz.git
+cd kaagaz
 cp .env.example .env
 # Add your SARVAM_API_KEY (and optional TELEGRAM_BOT_TOKEN) to .env
 npm ci
