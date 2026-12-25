@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://kaagaz-tzhh.onrender.com"><img src="https://img.shields.io/badge/Live%20App-kaagaz--tzhh.onrender.com-22C55E?style=flat-square" alt="Live Web App" /></a>
   <a href="https://t.me/Kaam_ki_baatein_Bot"><img src="https://img.shields.io/badge/Telegram-@Kaam__ki__baatein__Bot-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram Bot" /></a>
   <img src="https://img.shields.io/badge/Sarvam%20AI-9%20Live%20APIs%20%2B%202%20Companions-F97316?style=flat-square" alt="Sarvam AI Products" />
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A522.13-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22.13+" />
@@ -30,7 +31,7 @@
 
 Kaagaz helps parents, elders, and families independently understand confusing electricity bills, bank KYC letters, and notices — turning stressful paperwork into clear explanations in a **familiar family voice**, instant scam warnings, and one-tap actions right inside Telegram.
 
-> **Try the bot:** [t.me/Kaam_ki_baatein_Bot](https://t.me/Kaam_ki_baatein_Bot)
+> **Live Web App:** [kaagaz-tzhh.onrender.com](https://kaagaz-tzhh.onrender.com) · **Try the Bot:** [t.me/Kaam_ki_baatein_Bot](https://t.me/Kaam_ki_baatein_Bot)
 
 ---
 
