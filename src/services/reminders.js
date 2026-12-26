@@ -4,8 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 import { formatIsoDate } from "../utils/dates.js";
 
 const MAX_PENDING_PER_CHAT = 25;
+const MAX_FAMILY_PER_CHAT = 5;
 
-// sent states: 0 = pending, 1 = sent, 2 = sending (claimed atomically)
+// sent states: 0 = pending, 1 = sent, 2 = sending (claimed atomically), 3 = paid
 export class ReminderStore {
   constructor(dbPath = "data/kaagaz.db") {
     this.dbPath = dbPath;
@@ -24,7 +25,14 @@ export class ReminderStore {
         language_code TEXT NOT NULL,
         voice_id TEXT,
         phone_number TEXT,
+        simple_mode INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS family_circle (
+        chat_id TEXT NOT NULL,
+        member_chat_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (chat_id, member_chat_id)
       );
       CREATE TABLE IF NOT EXISTS reminders (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -33,6 +41,7 @@ export class ReminderStore {
         amount TEXT,
         due_date TEXT NOT NULL,
         remind_on TEXT NOT NULL,
+        snooze_until TEXT,
         language_code TEXT NOT NULL,
         sent INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL
@@ -48,6 +57,13 @@ export class ReminderStore {
     }
     if (!cols.includes("phone_number")) {
       this.db.exec("ALTER TABLE chat_preferences ADD COLUMN phone_number TEXT");
+    }
+    if (!cols.includes("simple_mode")) {
+      this.db.exec("ALTER TABLE chat_preferences ADD COLUMN simple_mode INTEGER NOT NULL DEFAULT 0");
+    }
+    const remCols = this.db.prepare("PRAGMA table_info(reminders)").all().map((r) => r.name);
+    if (!remCols.includes("snooze_until")) {
+      this.db.exec("ALTER TABLE reminders ADD COLUMN snooze_until TEXT");
     }
   }
 
@@ -112,6 +128,68 @@ export class ReminderStore {
       );
   }
 
+  getSimpleMode(chatId) {
+    const row = this.db
+      .prepare("SELECT simple_mode FROM chat_preferences WHERE chat_id = ?")
+      .get(String(chatId));
+    return Boolean(row?.simple_mode);
+  }
+
+  setSimpleMode(chatId, enabled, fallbackLang = "hi-IN") {
+    this.db
+      .prepare(
+        `INSERT INTO chat_preferences (chat_id, language_code, simple_mode, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(chat_id) DO UPDATE SET simple_mode = excluded.simple_mode, updated_at = excluded.updated_at`
+      )
+      .run(String(chatId), String(fallbackLang).slice(0, 16), enabled ? 1 : 0, new Date().toISOString());
+  }
+
+  addFamilyMember(chatId, memberChatId) {
+    const cid = String(chatId);
+    const mid = String(memberChatId).trim();
+    if (!/^-?\d{5,20}$/.test(mid)) {
+      throw new Error("Invalid Telegram chat ID.");
+    }
+    if (mid === cid) {
+      throw new Error("Cannot add your own chat ID to your Family Circle.");
+    }
+    const existing = this.db
+      .prepare("SELECT 1 FROM family_circle WHERE chat_id = ? AND member_chat_id = ?")
+      .get(cid, mid);
+    if (existing) {
+      return { duplicate: true };
+    }
+    const countRow = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM family_circle WHERE chat_id = ?")
+      .get(cid);
+    if ((countRow?.cnt ?? 0) >= MAX_FAMILY_PER_CHAT) {
+      throw new Error(`Maximum ${MAX_FAMILY_PER_CHAT} trusted family members allowed.`);
+    }
+    this.db
+      .prepare("INSERT INTO family_circle (chat_id, member_chat_id, created_at) VALUES (?, ?, ?)")
+      .run(cid, mid, new Date().toISOString());
+    return { duplicate: false };
+  }
+
+  listFamilyMembers(chatId) {
+    return this.db
+      .prepare("SELECT member_chat_id, created_at FROM family_circle WHERE chat_id = ? ORDER BY created_at ASC")
+      .all(String(chatId))
+      .map((r) => r.member_chat_id);
+  }
+
+  removeFamilyMember(chatId, memberChatId) {
+    const res = this.db
+      .prepare("DELETE FROM family_circle WHERE chat_id = ? AND member_chat_id = ?")
+      .run(String(chatId), String(memberChatId).trim());
+    return res.changes > 0;
+  }
+
+  clearFamilyMembers(chatId) {
+    this.db.prepare("DELETE FROM family_circle WHERE chat_id = ?").run(String(chatId));
+  }
+
   addReminder({ chatId, title, amount = null, dueDate, remindOn, languageCode }) {
     const cid = String(chatId);
     const safeTitle = String(title).slice(0, 120);
@@ -172,15 +250,36 @@ export class ReminderStore {
 
   getDueReminders(today = new Date()) {
     const todayIso = formatIsoDate(today);
+    const nowIso = today.toISOString();
     return this.db
       .prepare(
-        `SELECT id, chat_id, title, amount, due_date, remind_on, language_code
+        `SELECT id, chat_id, title, amount, due_date, remind_on, snooze_until, language_code
          FROM reminders
-         WHERE sent = 0 AND remind_on <= ?
+         WHERE sent = 0 AND remind_on <= ? AND (snooze_until IS NULL OR snooze_until <= ?)
          ORDER BY remind_on ASC
          LIMIT 50`
       )
-      .all(todayIso);
+      .all(todayIso, nowIso);
+  }
+
+  markPaid(chatId, id) {
+    if (!Number.isSafeInteger(id) || id <= 0) return false;
+    const res = this.db
+      .prepare("UPDATE reminders SET sent = 3, snooze_until = NULL WHERE id = ? AND chat_id = ?")
+      .run(id, String(chatId));
+    return res.changes > 0;
+  }
+
+  snoozeReminder(chatId, id, hours = 3, now = new Date()) {
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    const safeHours = Math.max(1, Math.min(72, Number(hours) || 3));
+    const untilIso = new Date(now.getTime() + safeHours * 60 * 60 * 1000).toISOString();
+    const res = this.db
+      .prepare(
+        "UPDATE reminders SET sent = 0, snooze_until = ? WHERE id = ? AND chat_id = ? AND sent IN (0, 1)"
+      )
+      .run(untilIso, id, String(chatId));
+    return res.changes > 0 ? untilIso : null;
   }
 
   claimReminder(id) {

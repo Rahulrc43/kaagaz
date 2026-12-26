@@ -50,7 +50,7 @@ export class KaagazPipeline {
     };
   }
 
-  async analyze({ file, text, targetLanguage, ocrLanguage = "indic" }) {
+  async analyze({ file, text, targetLanguage, ocrLanguage = "indic", simpleMode = false }) {
     const stages = [];
     let extractedText;
     let source = "text";
@@ -86,7 +86,7 @@ export class KaagazPipeline {
 
     // Stage 3: Sarvam 105B structured summary & editable reply draft
     const analysisEn = await runStage(stages, "sarvam_105b", this.config.chatModel, () =>
-      this.sarvam.summarizeDocument(extractedText, assessment)
+      this.sarvam.summarizeDocument(extractedText, assessment, { simpleMode })
     );
 
     // Stage 4: Mayura / Sarvam Translate into the requested target language

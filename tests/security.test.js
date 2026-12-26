@@ -9,7 +9,7 @@ import {
   fromBase64Url,
   toBase64Url,
 } from "../src/security/crypto.js";
-import { validateUploadedDocument, sanitizeFilename } from "../src/security/fileValidation.js";
+import { validateUploadedAudio, validateUploadedDocument, sanitizeFilename } from "../src/security/fileValidation.js";
 import { RateLimiter } from "../src/security/rateLimit.js";
 import { resolveSafePublicPath } from "../src/router.js";
 import {
@@ -399,4 +399,101 @@ test("Hardening regressions: nonce flood, UUID check, base64 bomb, atomic remind
     dueDate: "2026-12-28",
   }).toString("utf8");
   assert.ok(!ics.includes("\x00") && !ics.includes("\x07"));
+});
+
+test("Elder Mode (/simple) and Trusted Family Circle (/family) enforce validation and limits", () => {
+  const store = new ReminderStore(":memory:");
+  try {
+    assert.equal(store.getSimpleMode("10000"), false);
+    store.setSimpleMode("10000", true);
+    assert.equal(store.getSimpleMode("10000"), true);
+    store.setSimpleMode("10000", false);
+    assert.equal(store.getSimpleMode("10000"), false);
+
+    // Invalid IDs and self-add throw.
+    assert.throws(() => store.addFamilyMember("10000", "abc"), /Invalid Telegram chat ID/);
+    assert.throws(() => store.addFamilyMember("10000", "12"), /Invalid Telegram chat ID/);
+    assert.throws(() => store.addFamilyMember("10000", "10000"), /own chat ID/);
+
+    // Valid adds, duplicate check, and max 5 cap.
+    const ids = ["10001", "10002", "10003", "10004", "10005"];
+    for (const id of ids) {
+      assert.deepEqual(store.addFamilyMember("10000", id), { duplicate: false });
+    }
+    assert.deepEqual(store.addFamilyMember("10000", "10001"), { duplicate: true });
+    assert.throws(() => store.addFamilyMember("10000", "10006"), /Maximum 5/);
+    assert.equal(store.listFamilyMembers("10000").length, 5);
+
+    assert.equal(store.removeFamilyMember("10000", "10003"), true);
+    assert.equal(store.removeFamilyMember("10000", "10003"), false);
+    assert.equal(store.listFamilyMembers("10000").length, 4);
+
+    store.clearFamilyMembers("10000");
+    assert.equal(store.listFamilyMembers("10000").length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test("Smart reminder actions: Mark Paid excludes permanently and Snooze hides until elapsed", () => {
+  const store = new ReminderStore(":memory:");
+  try {
+    const rPaid = store.addReminder({
+      chatId: "77",
+      title: "Water Bill",
+      amount: "₹450",
+      dueDate: "2026-12-28",
+      remindOn: "2026-12-27",
+      languageCode: "hi-IN",
+    });
+    assert.equal(store.markPaid("999", rPaid.id), false);
+    assert.equal(store.markPaid("77", rPaid.id), true);
+    assert.equal(store.getDueReminders(new Date("2026-12-28T00:00:00Z")).length, 0);
+    assert.equal(store.claimReminder(rPaid.id), false);
+    assert.equal(store.listPendingForChat("77").length, 0);
+
+    const rSnooze = store.addReminder({
+      chatId: "77",
+      title: "Electricity Bill",
+      amount: "₹1,240",
+      dueDate: "2026-12-28",
+      remindOn: "2026-12-27",
+      languageCode: "en-IN",
+    });
+    const baseTime = new Date("2026-12-27T10:00:00Z");
+    const snoozedUntil = store.snoozeReminder("77", rSnooze.id, 3, baseTime);
+    assert.equal(snoozedUntil, "2026-12-27T13:00:00.000Z");
+    // Before 3h elapses, must not be due.
+    assert.equal(store.getDueReminders(new Date("2026-12-27T12:00:00Z")).length, 0);
+    // After 3h elapses, must be due again.
+    assert.equal(store.getDueReminders(new Date("2026-12-27T13:01:00Z")).length, 1);
+  } finally {
+    store.close();
+  }
+});
+
+test("Voice agent audio validation accepts real audio formats and blocks spoofed/oversized data", () => {
+  const webm = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(32)]);
+  const webmRes = validateUploadedAudio({ dataBase64: webm.toString("base64url") });
+  assert.equal(webmRes.ok, true);
+  assert.equal(webmRes.mimeType, "audio/webm");
+
+  const ogg = Buffer.concat([Buffer.from("OggS"), Buffer.alloc(32)]);
+  assert.equal(validateUploadedAudio({ dataBase64: ogg.toString("base64url") }).mimeType, "audio/ogg");
+
+  const wav = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WAVE"), Buffer.alloc(20)]);
+  assert.equal(validateUploadedAudio({ dataBase64: wav.toString("base64url") }).mimeType, "audio/wav");
+
+  const mp4 = Buffer.concat([Buffer.alloc(4), Buffer.from("ftypmp42"), Buffer.alloc(20)]);
+  assert.equal(validateUploadedAudio({ dataBase64: mp4.toString("base64url") }).mimeType, "audio/mp4");
+
+  const mp3 = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32)]);
+  assert.equal(validateUploadedAudio({ dataBase64: mp3.toString("base64url") }).mimeType, "audio/mpeg");
+
+  // Spoofed HTML pretending to be audio must be rejected.
+  const fake = Buffer.from("<script>alert(1)</script>");
+  assert.equal(validateUploadedAudio({ dataBase64: fake.toString("base64url") }).ok, false);
+
+  // Oversized audio must be rejected before decode.
+  assert.equal(validateUploadedAudio({ dataBase64: "A".repeat(400), maxBytes: 100 }).ok, false);
 });

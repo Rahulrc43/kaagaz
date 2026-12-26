@@ -13,15 +13,15 @@
   <a href="https://t.me/Kaam_ki_baatein_Bot"><img src="https://img.shields.io/badge/Telegram-@Kaam__ki__baatein__Bot-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram Bot" /></a>
   <img src="https://img.shields.io/badge/Sarvam%20AI-9%20Live%20APIs%20%2B%202%20Companions-F97316?style=flat-square" alt="Sarvam AI Products" />
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A522.13-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22.13+" />
-  <img src="https://img.shields.io/badge/Tests-13%2F13%20passing-22C55E?style=flat-square" alt="13/13 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-16%2F16%20passing-22C55E?style=flat-square" alt="16/16 tests passing" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p align="center">
+  <a href="#-updates">Updates</a> ·
   <a href="#-sarvam-ai-stack">Sarvam Stack</a> ·
-  <a href="#-features">Features</a> ·
+  <a href="#-bot-commands--actions">Commands</a> ·
   <a href="#-quick-start">Quick Start</a> ·
-  <a href="#-telegram-bot-setup">Telegram Setup</a> ·
   <a href="#-security-model">Security</a>
 </p>
 
@@ -32,6 +32,18 @@
 Kaagaz helps parents, elders, and families independently understand confusing electricity bills, bank KYC letters, and notices — turning stressful paperwork into clear explanations in a **familiar family voice**, instant scam warnings, and one-tap actions right inside Telegram.
 
 > **Live Web App:** [kaagaz-tzhh.onrender.com](https://kaagaz-tzhh.onrender.com) · **Try the Bot:** [t.me/Kaam_ki_baatein_Bot](https://t.me/Kaam_ki_baatein_Bot)
+
+---
+
+## 🆕 Updates
+
+- **Live Website Voice Guide (`🎙️ Ask Kaagaz`)** — Interactive Sarvam voice agent built directly into the website (`Saaras v4` → `Sarvam 105B` → `Mayura` → `Bulbul v4 Flash` over ECDH + AES-256-GCM). Speak or type in 5 languages to learn what Kaagaz does, how Telegram commands work, and how your data stays safe.
+- **Trusted Family Circle (`/family` + `/myid`)** — Link up to 5 trusted family members on Telegram; whenever a high-risk scam or OTP letter arrives, Kaagaz automatically alerts each member in *their* preferred Indian language along with India's `1930` helpline.
+- **Elder Mode (`/simple`)** — One-tap mode for parents and elders: shorter, calmer, jargon-free explanations paired with a gentler `0.85×` speaking pace across Bulbul and Family Voice audio.
+- **Smart Reminder Actions (`✅ Mark Paid` & `💤 Snooze 3h`)** — Reminder alerts now include interactive buttons to mark a bill paid or snooze the alert for 3 hours straight inside Telegram (SQLite-backed).
+- **Content Studio Family Voice & Scam Check** — Consent-gated Family Voice cloning (`/voice`) and free AI voice-clone watermark detection (`/verify`).
+- **Dictate & Token Factory Second Opinion** — `/dictate` turns messy speech into clean notes and auto-saved reminders; `🔍 Second opinion` runs an independent `gemma4` review on any bill.
+- **Full 11-Language Inline Picker & Hardened Cloud Deploy** — Tap-to-switch language keyboard, live HTTPS webhook deployment on Render, strict CSP, and ECDH + AES-256-GCM encrypted demo API.
 
 ---
 
@@ -59,7 +71,7 @@ flowchart LR
 | 3 | **Sarvam 105B** | `sarvam-105b-conversations` | **Live API** | Structured summaries, due dates, Q&A & 3-tone reply drafts |
 | 4 | **Mayura Translate** | `mayura:v1` | **Live API** | Live translation into 11 Indian languages (`modern-colloquial`) |
 | 5 | **Bulbul** | `bulbul:v4-flash` | **Live API** | Natural spoken MP3 explanations & reminders |
-| 6 | **Saaras** | `saaras:v4` | **Live API** | Auto-detect voice-note Q&A transcription |
+| 6 | **Saaras** | `saaras:v4` | **Live API** | Auto-detect voice-note Q&A (Telegram) & website **Voice Guide** (`🎙️ Ask Kaagaz`) |
 | 7 | **Token Factory** | `gemma4` + `listModelsV2` | **Live API** | Independent **Second Opinion** review (`🔍` button) & `/models` |
 | 8 | **Dictate** | `dictate-v1` | **Live API** | `/dictate` cleans rambling speech & auto-saves structured reminders |
 | 9 | **Content Studio** | `voiceCloning` + `detectWatermark` | **Live API** | **Family Voice Mode** (`/voice`, consent-gated) & **AI voice scam check** (`/verify`, free) |
@@ -76,10 +88,13 @@ flowchart LR
 - **`/dictate`** — turn messy speech into clean text + auto-saved bill reminders
 - **`/verify`** — check suspicious forwarded voice notes for AI voice-clone watermark + scam/OTP risk
 - **`/voice`** — record a consented 10–15s clip so explanations play in a familiar family voice (`/voice off` deletes it)
+- **`/family`** — manage your Trusted Family Circle (up to 5 members auto-alerted on high-risk scams in *their* language)
+- **`/myid`** — print your Telegram chat ID so family members can add you with `/family add <id>`
+- **`/simple`** — toggle **Elder Mode** (`on` / `off`) for shorter, jargon-free summaries and calmer `0.85×` voice playback
 - **`/models`** — inspect live served **Token Factory** models
 - **`/reminders`** — view or delete SQLite-persisted reminders
 - **`/phone +91...`** — opt in to outbound **Samvaad** reminder calls (`/phone off` removes it)
-- **Inline buttons:** `⏰ Remind me` · `📅 Calendar (.ics)` · `✍️ Formal / WhatsApp / Dispute` · `🔍 Second opinion` · `🚨 Warn family (1930)`
+- **Inline buttons:** `⏰ Remind me` · `✅ Mark Paid` · `💤 Snooze 3h` · `📅 Calendar (.ics)` · `✍️ Formal / WhatsApp / Dispute` · `🔍 Second opinion` · `🚨 Warn family (1930)`
 
 ---
 

@@ -18,6 +18,7 @@
       <a href="#how">How it works</a>
       <a href="#demo">Demo</a>
       <a href="#features">Features</a>
+      <a href="#updates">Updates</a>
       <a href="#faq">FAQ</a>
     </nav>
     <a class="btn r" href="https://t.me/Kaam_ki_baatein_Bot" target="_blank" rel="noopener noreferrer">Start on Telegram →</a>
@@ -208,6 +209,50 @@
       </div>
     </section>
 
+    <section id="updates" class="updates-section">
+      <div class="section-head">
+        <h2><span class="star">✱</span> Updates</h2>
+        <p class="section-lead">Kaagaz mein jo naye features aur improvements add hue hain — seedhe points mein.</p>
+      </div>
+      <div class="updates-grid">
+        <article class="card update-card update-card-pink">
+          <span class="chip update-tag mono">New</span>
+          <h3>Trusted Family Circle</h3>
+          <p><code>/family</code> se up to 5 trusted family members add karo (<code>/myid</code> se ID share karo). High-risk scam ya OTP notice aate hi sabko unki apni bhasha mein automatic alert aur <b>1930</b> helpline milta hai.</p>
+        </article>
+        <article class="card update-card update-card-yellow">
+          <span class="chip update-tag mono">Elder Mode</span>
+          <h3>Calmer Summaries &amp; Voice</h3>
+          <p><code>/simple</code> mode on karo toh explanations chhote, simple aur jargon-free aate hain — aur Bulbul / Family Voice audio <b>0.85×</b> aaramdayak speed par bajta hai.</p>
+        </article>
+        <article class="card update-card update-card-mint">
+          <span class="chip update-tag mono">Reminders</span>
+          <h3>Mark Paid &amp; Snooze 3h</h3>
+          <p>Har due-date reminder alert par ab one-tap <b>✅ Mark Paid</b> aur <b>💤 Snooze 3h</b> buttons hain — bill nipatate hi mark karo ya 3 ghante baad yaad dilwa lo.</p>
+        </article>
+        <article class="card update-card update-card-sky">
+          <span class="chip update-tag mono">Voice AI</span>
+          <h3>Family Voice &amp; AI Scam Check</h3>
+          <p>Consent-gated <code>/voice</code> mode se ghar ke kisi sadasya ki awaaz mein bills suno, aur <code>/verify</code> se suspicious voice notes par AI clone watermark check karo.</p>
+        </article>
+        <article class="card update-card">
+          <span class="chip update-tag mono">Sarvam Stack</span>
+          <h3>Dictate &amp; 2nd Opinion Review</h3>
+          <p><code>/dictate</code> se bolkar reminder note banao, aur <b>🔍 Second opinion</b> button se Token Factory (<code>gemma4</code>) par independent check chalao.</p>
+        </article>
+        <article class="card update-card">
+          <span class="chip update-tag mono">Voice Agent</span>
+          <h3>Live Website Voice Guide</h3>
+          <p>Bottom-right <b>🎙️ Ask Kaagaz</b> button se seedha bolkar ya likhkar poochho website kya karti hai — <b>Saaras + 105B + Mayura + Bulbul</b> aapko aapki bhasha mein bolkar samjhayega.</p>
+        </article>
+        <article class="card update-card">
+          <span class="chip update-tag mono">Security</span>
+          <h3>Live Cloud &amp; Hardened Bot</h3>
+          <p>Strict CSP, zero inline scripts, ECDH P-256 + AES-256-GCM demo channel, timing-safe Telegram webhook, aur 11-language inline picker live deployed.</p>
+        </article>
+      </div>
+    </section>
+
     <section class="promise-section">
       <div class="promise-card card">
         <div class="promise-head">
@@ -272,10 +317,53 @@
         <a href="#how">How it works</a>
         <a href="#demo">Demo</a>
         <a href="#features">Features</a>
+        <a href="#updates">Updates</a>
         <a href="#faq">FAQ</a>
       </div>
     </div>
   </footer>
+
+  <button id="agentFab" class="agent-fab g mono" type="button" aria-expanded="false" aria-controls="agentPanel">
+    <span class="agent-fab-dot" aria-hidden="true"></span>
+    <span>🎙️ Ask Kaagaz</span>
+  </button>
+
+  <aside id="agentPanel" class="agent-panel card" aria-label="Kaagaz Sarvam Voice Guide" hidden>
+    <div class="agent-head">
+      <div>
+        <p class="agent-title">🎙️ Kaagaz Voice Guide</p>
+        <p class="agent-sub mono">Saaras · 105B · Mayura · Bulbul</p>
+      </div>
+      <button id="agentClose" class="btn-small agent-close" type="button" aria-label="Close voice guide">✕</button>
+    </div>
+
+    <div class="agent-toolbar">
+      <label class="mono agent-lang-label" for="agentLang">Bhasha:</label>
+      <select id="agentLang" class="agent-lang-select mono" aria-label="Voice guide language"></select>
+      <span class="agent-enc mono">🔒 E2EE</span>
+    </div>
+
+    <div id="agentMessages" class="agent-messages" aria-live="polite">
+      <div class="agent-msg bot">
+        <p>Namaste! Main Kaagaz Voice Guide hoon. Mic dabao ya type karke poochho — main aapki bhasha mein bolkar samjhaunga ki Kaagaz kya karta hai, Telegram bot kaise use karein, aur safety kaise kaam karti hai.</p>
+      </div>
+    </div>
+
+    <div class="agent-starters" id="agentStarters" aria-label="Quick questions">
+      <button type="button" class="agent-chip" data-q="What does Kaagaz do and how do I use it?">What does Kaagaz do?</button>
+      <button type="button" class="agent-chip" data-q="How do Family Circle and Elder Mode work on Telegram?">Family Circle &amp; Elder Mode?</button>
+      <button type="button" class="agent-chip" data-q="Which Sarvam AI products power Kaagaz?">Sarvam AI stack?</button>
+      <button type="button" class="agent-chip" data-q="Is Kaagaz safe with my documents and OTP?">Is Kaagaz safe?</button>
+    </div>
+
+    <p id="agentStatus" class="agent-status mono" aria-live="polite">Ready — tap mic to speak or type below.</p>
+
+    <form id="agentForm" class="agent-form">
+      <button id="agentMic" class="btn-small agent-mic" type="button" aria-pressed="false" aria-label="Record voice question">🎙️ Speak</button>
+      <input id="agentInput" class="agent-input" type="text" maxlength="500" autocomplete="off" placeholder="Apna sawal poochho…" aria-label="Type your question for Kaagaz Voice Guide">
+      <button id="agentSend" class="btn-small g" type="submit" aria-label="Send question">Send</button>
+    </form>
+  </aside>
 
   <div id="toast" class="toast mono" role="status" aria-live="polite" hidden></div>
 

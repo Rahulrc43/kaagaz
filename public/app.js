@@ -1,4 +1,4 @@
-import { EncryptedChannel } from "./crypto.js";
+import { EncryptedChannel, bytesToBase64Url } from "./crypto.js";
 
 const PRIMARY_LANG_CODES = new Set(["hi-IN", "en-IN", "kn-IN", "ta-IN", "te-IN"]);
 
@@ -15,6 +15,14 @@ const state = {
   audio: null,
   progressTimer: null,
   toastTimer: null,
+  agentHistory: [],
+  agentAudio: null,
+  agentAudioUrls: [],
+  agentRecorder: null,
+  agentStream: null,
+  agentChunks: [],
+  agentRecordTimer: null,
+  agentBusy: false,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -339,6 +347,261 @@ function downloadIcsFile({ title, amount, dueDate, summary }) {
   showToast("Calendar .ics downloaded ✓");
 }
 
+function base64ToBlob(base64, contentType) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: contentType || "audio/mpeg" });
+}
+
+function stopAgentAudio() {
+  if (state.agentAudio) {
+    state.agentAudio.pause();
+    state.agentAudio.currentTime = 0;
+  }
+}
+
+function setAgentStatus(text) {
+  const el = byId("agentStatus");
+  if (el) el.textContent = text;
+}
+
+function setAgentBusy(busy) {
+  state.agentBusy = busy;
+  byId("agentSend").disabled = busy;
+  byId("agentInput").disabled = busy;
+  if (busy) byId("agentMic").disabled = true;
+  else byId("agentMic").disabled = false;
+  document.querySelectorAll(".agent-chip").forEach((b) => {
+    b.disabled = busy;
+  });
+}
+
+function appendAgentMessage(role, text, audioUrl = null) {
+  const box = byId("agentMessages");
+  const msg = document.createElement("div");
+  msg.className = `agent-msg ${role}`;
+  const p = document.createElement("p");
+  p.textContent = text;
+  msg.appendChild(p);
+
+  if (role === "bot" && audioUrl) {
+    const replay = document.createElement("button");
+    replay.type = "button";
+    replay.className = "btn-small agent-replay";
+    replay.textContent = "🔊 Replay voice";
+    replay.addEventListener("click", async () => {
+      stopPlayback();
+      stopAgentAudio();
+      state.agentAudio = new Audio(audioUrl);
+      try {
+        await state.agentAudio.play();
+      } catch {
+        setAgentStatus("Tap Replay voice to listen.");
+      }
+    });
+    msg.appendChild(replay);
+  }
+
+  box.appendChild(msg);
+  box.scrollTop = box.scrollHeight;
+}
+
+function stopAgentRecording({ cancel = false } = {}) {
+  clearTimeout(state.agentRecordTimer);
+  state.agentRecordTimer = null;
+  const micBtn = byId("agentMic");
+  micBtn.classList.remove("recording");
+  micBtn.setAttribute("aria-pressed", "false");
+  micBtn.textContent = "🎙️ Speak";
+
+  const recorder = state.agentRecorder;
+  state.agentRecorder = null;
+  if (cancel && recorder && recorder.state !== "inactive") {
+    recorder.onstop = null;
+    recorder.stop();
+  } else if (recorder && recorder.state !== "inactive") {
+    recorder.stop();
+  }
+  if (cancel && state.agentStream) {
+    state.agentStream.getTracks().forEach((t) => t.stop());
+    state.agentStream = null;
+  }
+}
+
+async function submitAgentQuestion({ text = null, audioBlob = null } = {}) {
+  if (state.agentBusy) return;
+  const targetLanguage = byId("agentLang").value || "en-IN";
+  setAgentBusy(true);
+  stopPlayback();
+  stopAgentAudio();
+
+  try {
+    let payload;
+    if (audioBlob) {
+      setAgentStatus("Listening with Sarvam Saaras…");
+      const bytes = new Uint8Array(await audioBlob.arrayBuffer());
+      if (bytes.length > 2 * 1024 * 1024) {
+        throw new Error("Voice clip is too long. Please keep it under 30 seconds.");
+      }
+      payload = {
+        audio: { data: bytesToBase64Url(bytes) },
+        targetLanguage,
+        history: state.agentHistory.slice(-6),
+      };
+    } else {
+      const cleaned = String(text || "").trim();
+      if (!cleaned) return;
+      appendAgentMessage("user", cleaned);
+      byId("agentInput").value = "";
+      setAgentStatus("Thinking with Sarvam 105B + Bulbul…");
+      payload = {
+        text: cleaned,
+        targetLanguage,
+        history: state.agentHistory.slice(-6),
+      };
+    }
+
+    const res = await channel.askVoiceAgent(payload);
+    if (audioBlob && res.transcript) {
+      appendAgentMessage("user", `🎙️ ${res.transcript}`);
+    }
+
+    let audioUrl = null;
+    if (res.audioBase64) {
+      audioUrl = URL.createObjectURL(base64ToBlob(res.audioBase64, res.contentType));
+      state.agentAudioUrls.push(audioUrl);
+    }
+
+    appendAgentMessage("bot", res.reply, audioUrl);
+    state.agentHistory.push(
+      { role: "user", text: res.transcript || text || "" },
+      { role: "assistant", text: res.reply }
+    );
+    if (state.agentHistory.length > 6) {
+      state.agentHistory = state.agentHistory.slice(-6);
+    }
+
+    const chain = [
+      res.models?.stt ? "Saaras" : null,
+      "105B",
+      res.models?.translate ? "Mayura" : null,
+      res.models?.tts ? "Bulbul" : null,
+    ].filter(Boolean).join(" → ");
+    setAgentStatus(`Ready · ${chain}`);
+
+    if (audioUrl) {
+      state.agentAudio = new Audio(audioUrl);
+      state.agentAudio.play().catch(() => {
+        setAgentStatus(`Reply ready (${chain}) — tap Replay voice to listen.`);
+      });
+    }
+  } catch (err) {
+    setAgentStatus(err instanceof Error ? err.message : "Voice guide error. Please try again.");
+  } finally {
+    setAgentBusy(false);
+  }
+}
+
+async function toggleAgentMic() {
+  if (state.agentBusy) return;
+  if (state.agentRecorder && state.agentRecorder.state === "recording") {
+    stopAgentRecording();
+    return;
+  }
+
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    setAgentStatus("Microphone not available in this browser — please type below.");
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    state.agentStream = stream;
+    const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+    const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || "";
+    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+
+    state.agentChunks = [];
+    state.agentRecorder = recorder;
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) state.agentChunks.push(ev.data);
+    };
+    recorder.onstop = () => {
+      const chunks = state.agentChunks;
+      state.agentChunks = [];
+      if (state.agentStream) {
+        state.agentStream.getTracks().forEach((t) => t.stop());
+        state.agentStream = null;
+      }
+      if (chunks.length > 0) {
+        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        submitAgentQuestion({ audioBlob: blob });
+      } else {
+        setAgentStatus("No audio captured. Please try again.");
+      }
+    };
+
+    recorder.start();
+    const micBtn = byId("agentMic");
+    micBtn.classList.add("recording");
+    micBtn.setAttribute("aria-pressed", "true");
+    micBtn.textContent = "⏹ Stop";
+    setAgentStatus("Recording… tap Stop when done (max 25s).");
+    state.agentRecordTimer = setTimeout(() => stopAgentRecording(), 25_000);
+  } catch {
+    setAgentStatus("Mic permission blocked — allow microphone or type your question below.");
+  }
+}
+
+function initVoiceAgent(languages) {
+  const fab = byId("agentFab");
+  const panel = byId("agentPanel");
+  const closeBtn = byId("agentClose");
+  const langSel = byId("agentLang");
+
+  langSel.replaceChildren();
+  languages.forEach((l) => {
+    const opt = document.createElement("option");
+    opt.value = l.code;
+    opt.textContent = l.label;
+    if (l.code === "en-IN") opt.selected = true;
+    langSel.appendChild(opt);
+  });
+
+  const setOpen = (open) => {
+    panel.hidden = !open;
+    fab.setAttribute("aria-expanded", String(open));
+    if (open) {
+      byId("agentInput").focus();
+    } else {
+      stopAgentRecording({ cancel: true });
+      stopAgentAudio();
+    }
+  };
+
+  fab.addEventListener("click", () => setOpen(panel.hidden));
+  closeBtn.addEventListener("click", () => setOpen(false));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !panel.hidden) setOpen(false);
+  });
+
+  byId("agentMic").addEventListener("click", toggleAgentMic);
+  byId("agentForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = byId("agentInput").value.trim();
+    if (!q) return;
+    submitAgentQuestion({ text: q });
+  });
+  document.querySelectorAll(".agent-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      submitAgentQuestion({ text: chip.dataset.q });
+    });
+  });
+}
+
 async function init() {
   const mq = byId("mq");
   mq.textContent = mq.textContent.repeat(8);
@@ -428,6 +691,7 @@ async function init() {
     state.languages = cfg.languages.filter((l) => PRIMARY_LANG_CODES.has(l.code));
     state.examples = cfg.examples;
     state.models = cfg.models;
+    initVoiceAgent(state.languages);
     setE2eeBadge("🔒 Encrypted", "ok");
     renderDemo();
   } catch (err) {

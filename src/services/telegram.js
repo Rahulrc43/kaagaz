@@ -194,15 +194,47 @@ export class TelegramBotService {
   }
 
   async synthesizeForChat(chatId, text, languageCode) {
+    const simpleMode = Boolean(this.reminderStore?.getSimpleMode(chatId));
+    const pace = simpleMode ? 0.85 : null;
     const voiceId = this.reminderStore?.getVoiceId(chatId);
     if (voiceId) {
       try {
-        return await this.sarvam.synthesizeWithFamilyVoice({ voiceId, text, languageCode });
+        return await this.sarvam.synthesizeWithFamilyVoice({ voiceId, text, languageCode, pace });
       } catch (err) {
         console.error("Family voice fallback to Bulbul:", this.redact(err));
       }
     }
-    return this.sarvam.synthesizeSpeech({ text, languageCode });
+    return this.sarvam.synthesizeSpeech({ text, languageCode, pace });
+  }
+
+  async notifyFamilyCircle(chatId, result) {
+    if (!this.reminderStore || !isHighScamRisk(result?.assessment)) return 0;
+    const members = this.reminderStore.listFamilyMembers(chatId);
+    if (members.length === 0) return 0;
+
+    const scamPct = Math.round(result.assessment.scamRiskProbability * 100);
+    const otpPct = Math.round(result.assessment.asksForSecretsProbability * 100);
+    let sentCount = 0;
+
+    for (const memberId of members) {
+      try {
+        const memberLang = this.getChatLanguage(memberId);
+        const baseAlert = `Family Safety Alert from Kaagaz: A member of your Family Circle just received a suspicious message ("${result.base.title}") with ${scamPct}% scam risk and ${otpPct}% OTP risk. Please check in with them — never share OTP, PIN, or CVV. India Cybercrime Helpline: 1930`;
+        const localizedAlert =
+          memberLang === "en-IN"
+            ? baseAlert
+            : await this.sarvam.translateText({
+                text: baseAlert,
+                sourceLanguage: "en-IN",
+                targetLanguage: memberLang,
+              });
+        await this.sendMessage(memberId, `🚨 ${localizedAlert}`);
+        sentCount += 1;
+      } catch (err) {
+        console.error("Family alert delivery error:", this.redact(err));
+      }
+    }
+    return sentCount;
   }
 
   isEnabled() {
@@ -467,7 +499,14 @@ export class TelegramBotService {
                   targetLanguage: rem.language_code,
                 });
 
-          await this.sendMessage(rem.chat_id, `⏰ ${localized}`);
+          await this.sendMessage(rem.chat_id, `⏰ ${localized}`, {
+            inline_keyboard: [
+              [
+                { text: "✅ Mark Paid", callback_data: `rempaid:${rem.id}` },
+                { text: "💤 Snooze 3h", callback_data: `remsnooze:${rem.id}` },
+              ],
+            ],
+          });
           const audio = await this.synthesizeForChat(rem.chat_id, localized, rem.language_code);
           await this.sendAudio(rem.chat_id, audio, `Reminder: ${rem.title}`);
           // Optional outbound phone call via Sarvam Voice Agents (Samvaad) if configured + opted in.
@@ -586,6 +625,36 @@ export class TelegramBotService {
         const deleted = this.reminderStore.deleteReminder(chatId, remId);
         await ack(deleted ? "Reminder deleted ✓" : "Reminder not found.");
         if (deleted) await this.sendRemindersList(chatId);
+      } else {
+        await ack("Invalid reminder ID.");
+      }
+      return;
+    }
+
+    if (data.startsWith("rempaid:")) {
+      const rawId = data.slice(8);
+      const remId = DIGITS_ONLY_RE.test(rawId) ? Number.parseInt(rawId, 10) : NaN;
+      if (this.reminderStore && Number.isSafeInteger(remId) && remId > 0) {
+        const ok = this.reminderStore.markPaid(chatId, remId);
+        await ack(ok ? "Marked as paid ✓" : "Reminder not found.");
+        if (ok) {
+          await this.sendMessage(chatId, `✅ Marked reminder #${remId} as paid. No more alerts for this bill!`);
+        }
+      } else {
+        await ack("Invalid reminder ID.");
+      }
+      return;
+    }
+
+    if (data.startsWith("remsnooze:")) {
+      const rawId = data.slice(10);
+      const remId = DIGITS_ONLY_RE.test(rawId) ? Number.parseInt(rawId, 10) : NaN;
+      if (this.reminderStore && Number.isSafeInteger(remId) && remId > 0) {
+        const until = this.reminderStore.snoozeReminder(chatId, remId, 3);
+        await ack(until ? "Snoozed for 3 hours ✓" : "Could not snooze.");
+        if (until) {
+          await this.sendMessage(chatId, `💤 Reminder #${remId} snoozed — I'll gently remind you again in 3 hours.`);
+        }
       } else {
         await ack("Invalid reminder ID.");
       }
@@ -985,7 +1054,10 @@ export class TelegramBotService {
           "• /verify → Suspicious voice AI-clone watermark check (Content Studio)",
           "• /voice → Family Voice Mode setup (or /voice off)",
           "• /models → Live Token Factory open-weight models",
-          "• /reminders → Saved due-date reminders",
+          "• /reminders → Saved due-date reminders (Mark Paid / Snooze 3h)",
+          "• /simple → Elder Mode (ultra-short bullets + calmer 0.85x voice)",
+          "• /family → Trusted Family Circle (auto-alerts on scam notices!)",
+          "• /myid → Show your chat ID to share with family",
           "• /phone +91... → Optional outbound call reminder hook (or /phone off)",
           "",
           `Current language: ${getLanguageLabel(current)} (${current})`,
@@ -998,6 +1070,79 @@ export class TelegramBotService {
 
     if (text.startsWith("/reminders")) {
       await this.sendRemindersList(chatId);
+      return;
+    }
+
+    if (text.startsWith("/myid")) {
+      await this.sendMessage(
+        chatId,
+        `Your Telegram chat ID: ${chatId}\n\nShare this with a consenting family member so they can add you via:\n/family add ${chatId}`
+      );
+      return;
+    }
+
+    if (text.startsWith("/simple")) {
+      const arg = text.split(/\s+/)[1]?.toLowerCase();
+      const current = Boolean(this.reminderStore?.getSimpleMode(chatId));
+      const next = arg === "on" ? true : arg === "off" ? false : !current;
+      this.reminderStore?.setSimpleMode(chatId, next, this.getChatLanguage(chatId));
+      await this.sendMessage(
+        chatId,
+        next
+          ? "🧓 Elder Mode ON ✓\nSummaries will be extra short and calm, and voice explanations will play slower (0.85x). Send /simple off to switch back."
+          : "Elder Mode OFF ✓\nSwitched back to standard summaries and normal voice pace (1.0x)."
+      );
+      return;
+    }
+
+    if (text.startsWith("/family")) {
+      const parts = text.split(/\s+/);
+      const sub = parts[1]?.toLowerCase();
+      if (!sub || sub === "list") {
+        const members = this.reminderStore?.listFamilyMembers(chatId) || [];
+        await this.sendMessage(
+          chatId,
+          members.length
+            ? `👨‍👩‍👧 Trusted Family Circle (${members.length}/5):\n${members.map((m) => `• ${m}`).join("\n")}\n\nThey get auto-alerted in their own language whenever a high-risk scam/OTP notice arrives.\nRemove: /family remove <chat_id> or /family off`
+            : "👨‍👩‍👧 Your Family Circle is empty.\n1. Ask a trusted family member to send /myid to this bot (and start the bot once).\n2. Add them here with: /family add <chat_id>\n\nWhen a high-risk scam/OTP notice arrives, Kaagaz alerts them automatically."
+        );
+        return;
+      }
+      if (sub === "off" || sub === "clear") {
+        this.reminderStore?.clearFamilyMembers(chatId);
+        await this.sendMessage(chatId, "Family Circle cleared ✓");
+        return;
+      }
+      if (sub === "remove" || sub === "del") {
+        const target = parts[2];
+        if (!target) {
+          await this.sendMessage(chatId, "Usage: /family remove <chat_id>");
+          return;
+        }
+        const ok = this.reminderStore?.removeFamilyMember(chatId, target);
+        await this.sendMessage(chatId, ok ? `Removed ${target} from your Family Circle ✓` : "Member not found.");
+        return;
+      }
+      if (sub === "add") {
+        const target = parts[2];
+        if (!target) {
+          await this.sendMessage(chatId, "Usage: /family add <chat_id>\nAsk your family member to send /myid to this bot first.");
+          return;
+        }
+        try {
+          const added = this.reminderStore?.addFamilyMember(chatId, target);
+          await this.sendMessage(
+            chatId,
+            added?.duplicate
+              ? `${target} is already in your Family Circle.`
+              : `👨‍👩‍👧 Added ${target} to your Trusted Family Circle ✓\nThey'll be alerted automatically if a high-scam or OTP notice is detected. (Make sure they tapped /start on this bot once!)`
+          );
+        } catch (err) {
+          await this.sendMessage(chatId, err instanceof Error ? err.message : "Could not add family member.");
+        }
+        return;
+      }
+      await this.sendMessage(chatId, "Usage: /family | /family add <chat_id> | /family remove <chat_id> | /family off");
       return;
     }
 
@@ -1156,15 +1301,25 @@ export class TelegramBotService {
         validatedFile = await this.downloadTelegramDocument(largest.file_id, "photo.jpg");
       }
 
+      const simpleMode = Boolean(this.reminderStore?.getSimpleMode(chatId));
       const result = await this.pipeline.analyze({
         file: validatedFile,
         text: validatedFile ? null : text,
         targetLanguage,
         ocrLanguage: targetLanguage === "en-IN" ? "en-IN" : "indic",
+        simpleMode,
       });
 
       this.saveLastResult(chatId, result);
       await this.sendResultWithAudio(chatId, result, targetLanguage);
+
+      const alertedCount = await this.notifyFamilyCircle(chatId, result);
+      if (alertedCount > 0) {
+        await this.sendMessage(
+          chatId,
+          `📣 Sent a safety alert to ${alertedCount} trusted Family Circle member${alertedCount > 1 ? "s" : ""}.`
+        );
+      }
     } catch (err) {
       console.error("Telegram pipeline error:", this.redact(err));
       await this.sendMessage(

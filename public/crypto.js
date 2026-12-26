@@ -159,6 +159,11 @@ export class EncryptedChannel {
     return JSON.parse(decoder.decode(data));
   }
 
+  async askVoiceAgent(payload) {
+    const { data } = await this.postEncrypted("/api/agent/ask", "agent", payload);
+    return JSON.parse(decoder.decode(data));
+  }
+
   async synthesizeSpeech({ text, language_code }) {
     const { data, contentType } = await this.postEncrypted("/api/tts", "tts", { text, language_code });
     return new Blob([data], { type: contentType || "audio/mpeg" });

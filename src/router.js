@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ALLOWED_LANGUAGE_CODES, LANGUAGES } from "./data/languages.js";
 import { EXAMPLE_DOCUMENTS } from "./data/samples.js";
-import { validateUploadedDocument } from "./security/fileValidation.js";
+import { validateUploadedAudio, validateUploadedDocument } from "./security/fileValidation.js";
 import { applySecurityHeaders } from "./security/headers.js";
 import { verifyWebhookSecret } from "./services/telegram.js";
 
@@ -507,6 +507,137 @@ export function createRouter({
         } catch (err) {
           console.error("Second opinion error:", err.message);
           sendJson(res, 502, { error: "Unable to run second-opinion review right now." }, { isTls });
+        }
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/agent/ask") {
+        const opened = await openEncryptedEndpoint(req, res, {
+          purpose: "agent",
+          limiter: pipelineRateLimiter,
+          maxBytes: 3 * 1024 * 1024,
+          rateKeyPrefix: "agent",
+        });
+        if (!opened) return;
+
+        const { text, audio: rawAudio, targetLanguage, history } = opened.payload;
+        if (typeof targetLanguage !== "string" || !ALLOWED_LANGUAGE_CODES.has(targetLanguage)) {
+          sendJson(res, 400, { error: "Unsupported target language code." }, { isTls });
+          return;
+        }
+
+        const safeHistory = [];
+        if (history !== undefined) {
+          if (!Array.isArray(history) || history.length > 6) {
+            sendJson(res, 400, { error: "Invalid conversation history." }, { isTls });
+            return;
+          }
+          for (const turn of history) {
+            if (
+              !isPlainObject(turn) ||
+              (turn.role !== "user" && turn.role !== "assistant") ||
+              typeof turn.text !== "string" ||
+              turn.text.length > 600 ||
+              CONTROL_CHARS_RE.test(turn.text)
+            ) {
+              sendJson(res, 400, { error: "Invalid history entry." }, { isTls });
+              return;
+            }
+            safeHistory.push({ role: turn.role, text: turn.text.trim() });
+          }
+        }
+
+        let questionText = "";
+        let usedStt = false;
+        if (rawAudio !== undefined && rawAudio !== null) {
+          if (!isPlainObject(rawAudio)) {
+            sendJson(res, 400, { error: "Invalid audio payload." }, { isTls });
+            return;
+          }
+          const audioCheck = validateUploadedAudio({
+            dataBase64: rawAudio.data,
+            maxBytes: 2 * 1024 * 1024,
+          });
+          if (!audioCheck.ok) {
+            sendJson(res, 400, { error: audioCheck.error }, { isTls });
+            return;
+          }
+          try {
+            const stt = await sarvam.transcribeAudio({
+              buffer: audioCheck.buffer,
+              filename: audioCheck.filename,
+              mimeType: audioCheck.mimeType,
+              languageCode: "unknown",
+            });
+            questionText = stt.transcript;
+            usedStt = true;
+          } catch (err) {
+            console.error("Voice agent STT error:", err.message);
+            sendJson(res, 502, { error: "Could not understand your voice clip. Please try again or type your question." }, { isTls });
+            return;
+          }
+        } else if (typeof text === "string") {
+          const cleaned = text.trim();
+          if (!cleaned || cleaned.length > 500 || CONTROL_CHARS_RE.test(cleaned)) {
+            sendJson(res, 400, { error: "Question must be 1 to 500 characters." }, { isTls });
+            return;
+          }
+          questionText = cleaned;
+        } else {
+          sendJson(res, 400, { error: "Please speak or type a question." }, { isTls });
+          return;
+        }
+
+        try {
+          const englishReply = await sarvam.answerSiteHelp({
+            question: questionText,
+            history: safeHistory,
+          });
+          const localizedReply =
+            targetLanguage === "en-IN"
+              ? englishReply
+              : await sarvam.translateText({
+                  text: englishReply,
+                  sourceLanguage: "en-IN",
+                  targetLanguage,
+                });
+
+          let audioBase64 = null;
+          try {
+            const audioBuffer = await sarvam.synthesizeSpeech({
+              text: localizedReply,
+              languageCode: targetLanguage,
+            });
+            audioBase64 = audioBuffer.toString("base64");
+          } catch (ttsErr) {
+            console.error("Voice agent TTS error:", ttsErr.message);
+          }
+
+          const sealed = sessions.sealResponse(
+            opened.sessionId,
+            Buffer.from(
+              JSON.stringify({
+                transcript: questionText,
+                usedStt,
+                reply: localizedReply,
+                languageCode: targetLanguage,
+                audioBase64,
+                contentType: audioBase64 ? "audio/mpeg" : null,
+                models: {
+                  stt: usedStt ? config.sarvam.sttModel : null,
+                  chat: config.sarvam.chatModel,
+                  translate: targetLanguage === "en-IN" ? null : config.sarvam.translateModel,
+                  tts: audioBase64 ? config.sarvam.ttsModel : null,
+                },
+              }),
+              "utf8"
+            ),
+            "agent"
+          );
+          sendJson(res, 200, sealed, { isTls });
+        } catch (err) {
+          console.error("Voice agent error:", err.message);
+          sendJson(res, 502, { error: "Voice guide is unavailable right now. Please try again." }, { isTls });
         }
         return;
       }
